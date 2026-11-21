@@ -224,8 +224,7 @@ TW_USE_SERIALNO_PROPERTY_FOR_DEVICE_ID := true
 TW_USE_TOOLBOX := true
 TW_ENABLE_ALL_PARTITION_TOOLS := true
 
-# MTK reboot modes, adds Download and EDL to the reboot page
-TW_HAS_DOWNLOAD_MODE := true
+# MTK reboot modes, adds EDL to the reboot page
 TW_HAS_EDL_MODE := true
 
 # File system tools
