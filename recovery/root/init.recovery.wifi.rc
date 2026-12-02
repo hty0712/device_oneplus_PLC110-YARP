@@ -1,19 +1,71 @@
-# Wi-Fi support for TWRP on OnePlus Ace 5 Ultra (MT6991 / connac3)
+# Wi-Fi for the MT6991 connac3 chip in recovery.
 #
-# The GUI Wi-Fi backend (TW_INCLUDE_WIFI) starts/stops the init service named
-# "wpa_supplicant" and talks to it via wpa_cli over /tmp/recovery/sockets on
-# interface wlan0.
+# The chip is brought up by the phone's own programs, in the order its system
+# uses them: conninfra_loader patches the chip, the WLAN driver's modules load,
+# wlan_assistant hands the chip its NVRAM and XO calibration, and only then does
+# /dev/wmtWifi accept the power-on write (until conninfra's pre-calibration is
+# done it fails with EIO). wifi_bringup.sh runs that sequence once TWRP has
+# mounted /vendor; the GUI backend then only starts and stops the supplicant.
+#
+# Ported from the Skyward recovery for the same device, whose notes are the
+# reference for every step (docs/porting-notes-plc110.md upstream).
 
 on init
     mkdir /tmp/recovery 0755 root root
-    mkdir /tmp/recovery/sockets 0770 wifi wifi
-    mkdir /system/etc/wifi 0770 wifi wifi
+    mkdir /tmp/recovery/sockets 0770 1010 1010
+    mkdir /system/etc/wifi 0770 1010 1010
+    mkdir /dev/tmp 0777 root root
+    # The GUI backend runs plain "wpa_cli" out of PATH; the wrapper is stored
+    # without its executable bit because a git checkout does not keep it.
+    chmod 0755 /system/bin/wpa_cli
 
-service wpa_supplicant /system/bin/wpa_supplicant \
+# The recovery UI starts and stops this by name (ctl.start/ctl.stop) and talks
+# to it through wpa_cli over /tmp/recovery/sockets. The wrapper picks TWRP's
+# recovery build of the supplicant and falls back to the vendor's.
+service wpa_supplicant /system/bin/sh /system/bin/wifi_wpa_supplicant.sh \
     -i wlan0 -D nl80211 -c /system/etc/wifi/wpa_supplicant.conf \
-    -O /tmp/recovery/sockets -dd
-    user root
-    group root wifi inet
+    -O /tmp/recovery/sockets
+    class main
+    user 0
+    group 0 1010 3003 3004 3005
+    seclabel u:r:recovery:s0
+    disabled
+
+service wifi_conninfra_loader /system/bin/sh /system/bin/wifi_conninfra_loader.sh
+    class core
+    user 0
+    group 0
     seclabel u:r:recovery:s0
     disabled
     oneshot
+
+service wifi_uart_launcher /system/bin/sh /system/bin/wifi_uart_launcher.sh
+    class core
+    user 0
+    group 0 1000
+    seclabel u:r:recovery:s0
+    disabled
+
+# wlan_assistant hands the chip its NVRAM and XO calibration; it keeps the
+# wifi and inet groups the phone's own init gives it, and runs as root because
+# a recovery has no passwd file to resolve those accounts and the node
+# permissions the phone relies on are applied by hand below.
+service wifi_assistant /system/bin/sh /system/bin/wifi_wlan_assistant.sh
+    class core
+    user 0
+    group 0 1010 3003
+    seclabel u:r:recovery:s0
+    disabled
+
+service wifi_bringup /system/bin/sh /system/bin/wifi_bringup.sh
+    class core
+    user 0
+    group 0
+    seclabel u:r:recovery:s0
+    disabled
+    oneshot
+
+# TWRP sets this once it has mounted /vendor and /odm, which is the earliest
+# the vendor binaries and the dlkm modules can be reached.
+on property:fstab.additional=1
+    start wifi_bringup

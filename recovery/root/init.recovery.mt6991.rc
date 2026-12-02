@@ -2,6 +2,7 @@
 
 import /init.recovery.trustonic.rc
 import /init.recovery.bootctl.rc
+import /init.recovery.wifi.rc
 
 on early-init
     # The device USB rc below builds the gadget itself and flips this to 1.

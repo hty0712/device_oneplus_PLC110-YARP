@@ -245,6 +245,80 @@ Working (expected, based on the stock ramdisk contents and flags):
 * Vibration (haptics) through the `aw8697` sysfs LED
 * Battery percentage and charging indicator from the OPLUS gauge's
   `/sys/class/power_supply/battery`
+* Wi-Fi (connac3 / MT6653): `wlan0` comes up in recovery on the slot whose
+  stock `boot` kernel can load the stock modules, see
+  [Wi-Fi: the chip is brought up by the phone's own programs](#wi-fi-the-chip-is-brought-up-by-the-phones-own-programs)
+
+### Wi-Fi: the chip is brought up by the phone's own programs
+
+Ported from the Skyward recovery for the same device, whose notes
+(`docs/porting-notes-plc110.md` there) record what each step needs. TWRP runs
+the same sequence, in this order, from `recovery/root/system/bin/wifi_bringup.sh`
+(started by `init.recovery.wifi.rc` on `fstab.additional=1`, i.e. as soon as
+TWRP has mounted `/vendor`):
+
+1. Mount `vendor_dlkm` and `system_dlkm`. `/vendor/lib/modules` is a *symlink*
+   into `vendor_dlkm`, so nothing in `/vendor` can supply a module until that
+   partition is mounted; TWRP does not mount either dlkm partition itself.
+   `nvdata` is mounted too (the chip's calibration lives there).
+2. Run `/vendor/bin/conninfra_loader` and wait for
+   `vendor.connsys.driver.ready=yes`. The loader must run **before** the WLAN
+   driver loads: the driver's firmware thread reads a pointer the patch
+   installs, and a driver loaded without it makes every later power-on write
+   fail with `EIO`.
+3. `insmod` the driver's modules. `rfkill`, `libarc4` and `bluetooth` come from
+   **`system_dlkm`** — the ramdisk's own `rfkill.ko` is refused with `EPERM`
+   and `vendor_dlkm`'s `bluetooth.ko` is a different build — and the rest
+   (`cfg80211`, `btmtk_uart_unify`, `wmt_chrdev_wifi_connac3`,
+   `wlan_drv_gen4m_6991_6653`) from `vendor_dlkm`. `conninfra`, `connadp`,
+   `connfem`, `mddp` and `wmt_chrdev_wifi_connac3` are already in
+   `modules.load.recovery` and load in the first stage.
+4. `chown` `/dev/wmtWifi` to `wifi:wifi`. The vendor's `ueventd.rc` has that
+   rule, but a recovery's ueventd never reads it (`/vendor` is not mounted when
+   it starts), so the node comes up root-owned and `wlan_assistant` could not
+   open it.
+5. Start `/vendor/bin/uart_launcher -f 1 -p /dev/ttyS3`. Opening the UART makes
+   `btmtk_uart_unify` register Bluetooth's side of conninfra's pre-calibration;
+   WLAN's side alone never completes it.
+6. Set the three properties the phone's NVRAM service publishes
+   (`vendor.mtk.nvram.ready`, `vendor.service.wifi_nvram`,
+   `vendor.service.nvram_init`) plus `vendor.service.connxo_nvram.file`.
+   The assistant reads the calibration files out of `nvdata` itself; what it
+   waits for is the *saying*, and the real service takes minutes.
+7. Start `/vendor/bin/wlan_assistant` with `libfakeboot.so` preloaded. It
+   answers the assistant's read of `ro.bootmode` with `normal`; in a recovery
+   the assistant otherwise stops after the first of the two handovers the chip
+   waits for. It keeps the `wifi`/`inet` groups the phone's init gives it but
+   runs as root: a recovery ramdisk has no passwd file for init to resolve
+   those names, and the node ownership the phone's `ueventd.rc` would have
+   applied is set by hand in step 4.
+8. Write `1` to `/dev/wmtWifi`, **retrying for up to two minutes**: until the
+   pre-calibration finishes (it can take about a minute) the write is refused
+   with `EIO`. Then wait for `wlan0` and bring it up.
+
+The GUI then only starts and stops the `wpa_supplicant` init service and drives
+it through `wpa_cli -i wlan0 -p /tmp/recovery/sockets`, which is what
+`TW_INCLUDE_WIFI` expects. TWRP installs neither binary on its own any more, so
+`device.mk` names `wpa_supplicant_recovery`/`wpa_cli_recovery` and
+`recovery/root/system/bin/{wpa_cli,wifi_wpa_supplicant.sh}` are wrappers that
+run them (falling back to the vendor's `/vendor/bin/hw/wpa_supplicant` and
+`/vendor/bin/wpa_cli`); the `dhcpcd` prebuilt that `TW_INCLUDE_WIFI` adds needs
+patch 0011 for the 16 KB page size.
+
+**The kernel that runs is the active slot's stock `boot` kernel, not
+`prebuilt/kernel`** — a `vendor_boot` v4 image has no kernel field, so the
+recovery inherits whatever `boot` holds. That kernel must be the one the stock
+modules were built for: on this device slot A (`6.6.118-android15-8-g9bc34d5b0c79`)
+loads them, while the kernel of slot B's `boot` (`...g29d86c5fc9dd`) does not
+have the wireless symbols at all. TWRP booted from a slot whose `boot` kernel
+does not match the stock modules fails at step 3 with `Unknown symbol` /
+`EPERM` and never gets `wlan0`.
+
+Verified on the device in recovery: from a clean boot the script logs
+`connsys driver ready: yes`, conninfra reports
+`[pre_cal] driver [WIFI] calibration success` (BT and WiFi both calibrated),
+`[MTK-WIFI] WIFI_write_on: WMT turn on WIFI success!` and `wlan0 is up`
+(MAC taken from the `WIFI` NVRAM file).
 
 ### MTK display: page-flip events must stay disabled
 
@@ -309,12 +383,15 @@ so the phone looks hung at the OnePlus logo but still shows an ADB interface —
 which is exactly what the first builds with the rebased minui did.
 
 `tools/patches/0010-twrpminui-plane-selection-without-clo-capabilities.patch`
-probes the plane property once. When it is missing it restores the pre-rebase
-selection: walk the plane list forward and use the first planes that can drive
-the connector's CRTC (`number_of_lms` stays 2, what the old backend used on
-this device). Qualcomm devices keep the reverse CLO order.
+used to probe the plane property once and fall back to the pre-rebase
+selection. That patch is gone: upstream now ships the equivalent
+(`twrpminui: Add a standard DRM primary plane fallback`, TWRP-Test `c7e3f389`).
+`Initdisplay()` keeps `number_of_lms = 1` when the connector has no SDE
+`mode_properties` blob and then accepts a plane whose standard DRM `type`
+property is `DRM_PLANE_TYPE_PRIMARY`, which is what `mediatek-drm` creates.
 
-Confirm which failure it is on the device:
+Confirm which failure it is on the device if a future minui rebase breaks it
+again:
 
 ```bash
 adb shell cat /tmp/recovery.log | grep -E "primary planes|Failed to init display|gui2:"
@@ -454,18 +531,28 @@ A mounted OTG drive listed Chinese names as `???`. This kernel keeps
 a vfat mount without `utf8` maps every character outside latin-1 to `?`.
 `CONFIG_NLS_UTF8=y`, so passing the option is enough.
 
-Two pieces are needed:
+Two pieces were needed:
 
 * the `voldmanaged=usbotg` lines in [`recovery.fstab`](./recovery.fstab) carry
   `utf8` in their mount options;
-* `tools/patches/0012-twrp-removable-mount-options.patch` makes the partitions
+* `tools/patches/0012-twrp-removable-mount-options.patch` made the partitions
   discovered for a wildcard controller entry inherit the parent's mount
-  options. `TWPartition::FindWildcardBlockDevices()` used to build the child
-  fstab line as `"%s %s auto defaults defaults"`, so the `/auto0-sdd-1` that a
-  real drive is mounted on never saw the parent's `utf8`.
+  options, because `TWPartition::FindWildcardBlockDevices()` built the child
+  fstab line as `"%s %s auto defaults defaults"` and the `/auto0-sdd-1` a real
+  drive is mounted on never saw the parent's `utf8`.
 
-The exfat and ntfs paths ignore the option (the exfat helper is invoked without
-it and the kernel defaults to UTF-8 there), so only vfat is affected.
+The patch is gone: upstream now appends the encoding at mount time
+(`recovery: Default removable FAT filenames to UTF-8`, TWRP-Test `5d772f93`).
+`TWPartition::MountFilesystem()` adds `utf8` to every removable `vfat` mount
+and `iocharset=utf8` to every removable `exfat` mount that does not already
+name one, and `FindWildcardBlockDevices()` marks its children `removable_`, so
+the wildcard mounts get the option without a device patch. The explicit `utf8`
+in `recovery.fstab` is kept: it documents the requirement and covers the
+parent entries if they are ever mounted directly.
+
+The exfat and ntfs paths ignore the option otherwise (the exfat helper is
+invoked without it and the kernel defaults to UTF-8 there), so only vfat is
+affected.
 
 ### Reboot loop: keystore2 is a `critical` service
 
@@ -852,21 +939,29 @@ $ dd if=/dev/block/by-name/misc bs=32 count=1 | tr -d '\0'
 boot-recovery
 ```
 
-`tools/patches/0003-twrp-misc-boot-command.patch` makes `TWFunc::TwReboot()`
-rewrite the 32-byte `command` field first:
+Recovery clears it itself now. Upstream `TWFunc::ClearBootloaderMessage()`
+(`twrp_functions.cpp`) calls `clear_bootloader_message()` at the end of both
+`run_early_startup()` and `run_fastboot_startup()` in `twrp.cpp`, right after
+the fstab has been processed, so a long power-button press ends up in the
+system instead of coming straight back. This tree used to carry
+`tools/patches/0003-twrp-misc-boot-command.patch` for that and no longer needs
+it.
 
-| reboot target | BCB `command` written |
-|---|---|
-| System | cleared |
-| Recovery | `boot-recovery` |
-| Bootloader / Fastbootd | cleared (the `reboot,bootloader` reason is used) |
-| Power off / Download / EDL | cleared |
+The clear only works because `/misc` is listed in `recovery.fstab`:
+`get_misc_blk_device()` (`libbootloader_message`) resolves the partition
+through `ReadDefaultFstab()`, the same lookup that makes `adb reboot recovery`
+work (next section). Without the entry TWRP logs `Clearing BCB` and then
+`failed to find /misc partition`, nothing is written, and the old boot loop
+comes back.
 
-Recovery also clears it once startup has finished
-(`twrp_startup_backend::run()`), so a long power-button press ends up in the
-system instead of coming straight back.
+`Reboot → Recovery` is unaffected by dropping the patch:
+`TWFunc::TwReboot(RECOVERY)` only sets `sys.powerctl=reboot,recovery`, and
+init's `HandlePowerctlMessage()` writes `boot-recovery` into the BCB before the
+shutdown starts. The other targets (`reboot`, `reboot,bootloader`,
+`reboot,fastboot`, power off) never touch the BCB, and by then it is empty.
 
-Only offset 0..31 is touched. **Do not zero a larger block**: `struct
+Only the first 2048 bytes are written — `clear_bootloader_message()` zeroes one
+`struct bootloader_message`. **Do not zero a larger block**: `struct
 bootloader_message` is exactly 2048 bytes and the A/B slot metadata
 (`bootloader_control`: `slot_suffix`, magic `BCAB`, per-slot
 successful/tries/priority and its CRC) starts at offset 2048. Clearing 4 KiB
@@ -932,7 +1027,9 @@ Needs testing / extra work:
   `Load secure drivers` — which is also why the debug switches below exist.
 * **Fastbootd** works (patches 0006 and 0008), including `getvar current-slot`
   while `/vendor` is still mounted.
-* WiFi is not enabled (no firmware setup is included).
+* WiFi works through the phone's own bring-up programs, see
+  [Wi-Fi: the chip is brought up by the phone's own programs](#wi-fi-the-chip-is-brought-up-by-the-phones-own-programs).
+  It needs the slot whose stock `boot` kernel can load the stock modules.
 
 `recovery/root/system/etc/mcdaemon.sh` reads three optional files from
 `/mnt/vendor/persist` so the TEE daemon can be varied without rebuilding the
