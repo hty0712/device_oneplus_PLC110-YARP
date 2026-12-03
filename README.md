@@ -298,12 +298,61 @@ TWRP has mounted `/vendor`):
 
 The GUI then only starts and stops the `wpa_supplicant` init service and drives
 it through `wpa_cli -i wlan0 -p /tmp/recovery/sockets`, which is what
-`TW_INCLUDE_WIFI` expects. TWRP installs neither binary on its own any more, so
-`device.mk` names `wpa_supplicant_recovery`/`wpa_cli_recovery` and
-`recovery/root/system/bin/{wpa_cli,wifi_wpa_supplicant.sh}` are wrappers that
-run them (falling back to the vendor's `/vendor/bin/hw/wpa_supplicant` and
-`/vendor/bin/wpa_cli`); the `dhcpcd` prebuilt that `TW_INCLUDE_WIFI` adds needs
-patch 0011 for the 16 KB page size.
+`TW_INCLUDE_WIFI` expects. `TW_INCLUDE_WIFI` itself only adds `microhttpd`,
+`ttyd` and `index.html`, so `device.mk` names `wpa_supplicant_recovery` and
+`wpa_cli_recovery`: both install under their plain stem, i.e. as
+`/system/bin/wpa_supplicant` and `/system/bin/wpa_cli`, which is what the init
+service and the backend run. `dhcpcd` comes from the prebuilt that
+`TW_INCLUDE_WIFI` adds and needs patch 0011 for the 16 KB page size.
+
+Do **not** add a `/system/bin/wpa_cli` to `recovery/root`: the ramdisk overlay
+replaces the binary the build installs, and the vendor's `/vendor/bin/wpa_cli`
+that a wrapper would fall back to keeps its private client socket in
+`/data/vendor/wifi/wpa/sockets`, a directory that does not exist in recovery.
+Both failure modes look the same in the GUI log:
+
+```
+Failed to connect to non-global ctrl_ifname: wlan0  error: No such file or directory   <- vendor wpa_cli
+Failed to connect to non-global ctrl_ifname: wlan0  error: Permission denied           <- /tmp not writable
+```
+
+The second one is why `init.recovery.wifi.rc` chmods `/tmp` to 0777:
+`wpa_cli_recovery` is built with `CONFIG_CTRL_IFACE_CLIENT_DIR="/tmp"` and drops
+to the `wifi` user before it binds its client socket, while TWRP's own
+`init.rc` creates `/tmp` as `0775 root:shell`, where `bind()` fails with
+`EACCES`. The supplicant's *server* socket is separate and stays in
+`/tmp/recovery/sockets` (0770 `wifi:wifi`), the directory the GUI passes with
+`-p`.
+
+Check the whole path from the shell, it is the exact command the GUI runs:
+
+```bash
+adb shell wpa_cli -iwlan0 -p/tmp/recovery/sockets scan
+adb shell wpa_cli -iwlan0 -p/tmp/recovery/sockets scan_results
+```
+
+Two smaller things belong to this feature:
+
+* the GUI's connection test runs `toybox ping`, which opens an unprivileged ICMP
+  socket (`SOCK_DGRAM`). This kernel boots with
+  `/proc/sys/net/ipv4/ping_group_range` set to `1 0` — an empty range — so every
+  ping fails with `socket SOCK_DGRAM 1: Permission denied`. The bring-up script
+  widens the range to `0 2147483647` once `wlan0` is up (it is per-network-
+  namespace, so it disappears with the recovery). Verified: `toybox ping -I
+  wlan0 -c 2 8.8.8.8` then gets replies.
+* `dhcpcd` reads its hooks from a directory this ramdisk does not carry, so no
+  `/etc/resolv.conf` is written and only literal addresses resolve. Nothing in
+  TWRP needs name resolution (`ttyd`/`microhttpd` are servers, the connection
+  test pings `8.8.8.8`), so the bring-up script does not create one. The GUI can
+  also report `IP address: (unknown)` right after connecting: it parses
+  `ifconfig` five seconds after starting `dhcpcd`, and a slow network hands out
+  the lease later than that. `wpa_cli status` already shows `ip_address=`, and
+  the address is there on the next refresh.
+* a captive-portal network (a campus SSID, for example) still associates and
+  still gets a lease, but nothing reaches the internet until the portal login is
+  completed in a browser, and a recovery has none. `ping 8.8.8.8` failing on
+  such a network says nothing about the Wi-Fi stack; check `wpa_cli status`
+  (`wpa_state=COMPLETED` plus `ip_address=`) and `netstat -rn` instead.
 
 **The kernel that runs is the active slot's stock `boot` kernel, not
 `prebuilt/kernel`** — a `vendor_boot` v4 image has no kernel field, so the

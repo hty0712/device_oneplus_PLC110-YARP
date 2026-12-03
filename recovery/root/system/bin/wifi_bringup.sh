@@ -119,3 +119,9 @@ fi
 
 ifconfig wlan0 up
 log "wlan0 is up"
+
+# toybox ping (what the GUI's connection test runs) uses an unprivileged ICMP
+# socket, and the kernel's default range here is "1 0" - empty - so every ping
+# fails with "socket SOCK_DGRAM: Permission denied". The range is per-netns and
+# this one only lives as long as the recovery.
+echo 0 2147483647 > /proc/sys/net/ipv4/ping_group_range 2>/dev/null

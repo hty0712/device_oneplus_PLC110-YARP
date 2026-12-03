@@ -14,10 +14,11 @@ on init
     mkdir /tmp/recovery 0755 root root
     mkdir /tmp/recovery/sockets 0770 1010 1010
     mkdir /system/etc/wifi 0770 1010 1010
-    mkdir /dev/tmp 0777 root root
-    # The GUI backend runs plain "wpa_cli" out of PATH; the wrapper is stored
-    # without its executable bit because a git checkout does not keep it.
-    chmod 0755 /system/bin/wpa_cli
+    # wpa_cli drops to the wifi user and puts its private control socket in
+    # /tmp (CONFIG_CTRL_IFACE_CLIENT_DIR in wpa_cli_recovery), so that
+    # directory has to stay writable for uid 1010. init.rc creates it 0775
+    # root:shell, where the bind() fails with EACCES.
+    chmod 0777 /tmp
 
 # The recovery UI starts and stops this by name (ctl.start/ctl.stop) and talks
 # to it through wpa_cli over /tmp/recovery/sockets. The wrapper picks TWRP's

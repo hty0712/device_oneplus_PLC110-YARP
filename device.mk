@@ -17,8 +17,9 @@ PRODUCT_PACKAGES += \
     android.hardware.fastboot@1.0-impl-mock
 
 # TWRP Wi-Fi. Nothing upstream installs the recovery supplicant any more, so it
-# is named here; the GUI backend runs "wpa_cli" (symlinked to wpa_cli_recovery
-# by init.recovery.wifi.rc) and starts the "wpa_supplicant" init service.
+# is named here; both modules install with their plain stem, i.e.
+# /system/bin/wpa_supplicant and /system/bin/wpa_cli, which is what the GUI
+# backend runs and what the "wpa_supplicant" init service starts.
 PRODUCT_PACKAGES += \
     wpa_supplicant_recovery \
     wpa_cli_recovery
