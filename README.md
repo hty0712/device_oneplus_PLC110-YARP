@@ -331,6 +331,16 @@ adb shell wpa_cli -iwlan0 -p/tmp/recovery/sockets scan
 adb shell wpa_cli -iwlan0 -p/tmp/recovery/sockets scan_results
 ```
 
+The list on the page shows one row per *name*. `scan_results` answers with one
+line per BSSID, so an SSID served by several access points - a campus network,
+a mesh, a router that repeats its name on 2.4 and 5 GHz - came back once per
+radio, each row with its own dBm, and the page drew them all:
+`tools/patches/0013-twrp-wifi-one-row-per-ssid.patch` merges the rows of one
+SSID in `twrp_wifi_backend::run_scan()` and keeps the strongest signal, which is
+also the BSSID a connection would end up on. Hidden networks (empty SSID) are
+already dropped upstream. On a real capture (33 rows, 7 hidden, 2 names on two
+BSSIDs) the list went from 26 to 24 rows.
+
 Two smaller things belong to this feature:
 
 * the GUI's connection test runs `toybox ping`, which opens an unprivileged ICMP

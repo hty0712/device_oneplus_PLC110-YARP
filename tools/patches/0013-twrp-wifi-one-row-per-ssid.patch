@@ -1,0 +1,32 @@
+diff --git a/gui2/backend/twrp_wifi_backend.cpp b/gui2/backend/twrp_wifi_backend.cpp
+index 5354e7f..f5d6773 100644
+--- a/gui2/backend/twrp_wifi_backend.cpp
++++ b/gui2/backend/twrp_wifi_backend.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <chrono>
+ #include <cstdarg>
+ #include <cstdio>
+@@ -269,7 +270,18 @@ void twrp_wifi_backend::run_scan() {
+     network.bssid = bssid;
+     network.signal_dbm = atoi(signal.c_str());
+     network.security = security_from_flags(flags);
+-    found.push_back(std::move(network));
++
++    // A name comes back once per BSSID - one per band, one per access point of
++    // a mesh - and a connection is requested by SSID only, so show a single row
++    // per name: the strongest of its BSSIDs.
++    const auto known =
++        std::find_if(found.begin(), found.end(), [&network](const wifi_network& entry) {
++          return entry.ssid == network.ssid;
++        });
++    if (known == found.end())
++      found.push_back(std::move(network));
++    else if (network.signal_dbm > known->signal_dbm)
++      *known = std::move(network);
+   }
+ 
+   note("Found %zu network(s)\n", found.size());
