@@ -2,7 +2,7 @@
 
 TWRP 3.7.1_16 device tree for the OnePlus Ace 5 Ultra (model **PLC110**,
 stock product device **OP60EDL1**, internal codename **emira**), based on
-MediaTek **MT6991** and Android 16.
+MediaTek **MT6991** and Android 17.
 
 The tree targets `TWRP-Test/platform_manifest_twrp_aosp` branch
 **twrp-16.0** and builds a **vendor_boot.img** with a RECOVERY ramdisk
@@ -20,8 +20,8 @@ fragment. There is no recovery partition on this device.
 | Display | 1272 x 2800, 560 dpi, 120 Hz, 141 px top cutout |
 | Battery | 6700 mAh (`charge_full_design=6700000` uAh) |
 | Kernel | GKI 6.6.118 (`6.6.118-android15-8-...-4k`) |
-| Stock software | Android 16, `BP2A.250605.015`, `PLC110_16.0.10.500(CN01)` |
-| Fingerprint | `OnePlus/PLC110/OP60EDL1:16/BP2A.250605.015/V.dff485_173d7fc_1705300:user/release-keys` |
+| Stock software | Android 17, `CP2A.260605.016`, `PLC110_17.0.0.100(CN01)` |
+| Fingerprint | `OnePlus/PLC110/OP60EDL1:17/CP2A.260605.016/V.1f3b189_74eca2_74eca3:user/release-keys` |
 | Touch | Synaptics TCM (`oplus_bsp_tp_tcm_S3910.ko`) |
 | Partition scheme | A/B, virtual A/B with XOR compression, dynamic partitions group `main` |
 
@@ -166,6 +166,31 @@ picked up by the ramdisk:
 rm -rf out/target/product/PLC110/recovery
 mka vendorbootimage
 ```
+
+### CI memory constraints
+
+GitHub's `ubuntu-24.04` runners have 4 cores and ~16 GB RAM, while AOSP 16's
+`soong_build` needs more than 24 GB while analysing the module graph. When RAM
+and swap run out the platform reclaims the whole runner, and the log ends with:
+
+```
+Got signal: terminated
+##[error]The runner has received a shutdown signal...
+```
+
+The workflow therefore builds a two-level swap chain before compiling:
+
+| Swap | Size | Notes |
+|------|------|-------|
+| zram (`zstd`, priority 100) | 24 GB | cold pages stay compressed in RAM (2-4x ratio), costs no disk; skipped when the module is unavailable |
+| `/swapfile` | 12 GB | fallback; smaller than the old 16 GB so `out/` keeps its disk space |
+
+`vm.swappiness=100` makes the kernel swap out eagerly in both the analysis and
+the ninja phase, and `vendorbootimage` is built with `-j4` because ninja's
+default parallelism (`nproc + 2`) gets the runner OOM-killed during linking.
+The build step logs `free -h` plus the top-5 RSS processes every two minutes,
+and on failure dumps `dmesg`, `swapon --show` and `zramctl`, so the log shows
+whether `soong_build` or `clang` hit the limit.
 
 ## Prebuilts
 

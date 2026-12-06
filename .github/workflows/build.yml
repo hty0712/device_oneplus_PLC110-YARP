@@ -61,10 +61,46 @@ jobs:
     - name: Check out
       uses: actions/checkout@v5
 
-    - name: Set up swap
-      uses: pierotofy/set-swap-space@master
-      with:
-        swap-size-gb: 16
+    - name: Set up swap (file + zram)
+      run: |
+        # AOSP 16's soong_build peaks above 24 GB while analysing the module
+        # graph, which a 16 GB runner cannot hold in RAM alone. A zram device
+        # with zstd keeps cold pages compressed in RAM (2-4x ratio) and costs
+        # no disk, so the file swap can shrink to 12 GB and leave room for
+        # out/.
+        sudo swapoff /swapfile 2>/dev/null || true
+        sudo rm -f /swapfile
+        sudo fallocate -l 12G /swapfile 2>/dev/null || \
+          sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 status=none
+        sudo chmod 600 /swapfile
+        sudo mkswap /swapfile >/dev/null
+        sudo swapon /swapfile
+
+        # zram gets the higher priority, so pages are compressed into RAM
+        # first and only hit the disk when it overflows. A missing module is
+        # not fatal: the build falls back to the file swap.
+        if command -v zramctl >/dev/null 2>&1 && sudo modprobe zram 2>/dev/null; then
+          ZDEV=$(sudo zramctl --find --size 24G --algorithm zstd 2>/dev/null || \
+                 sudo zramctl --find --size 24G 2>/dev/null || true)
+          if [ -n "$ZDEV" ]; then
+            if sudo mkswap "$ZDEV" >/dev/null 2>&1 && sudo swapon --priority 100 "$ZDEV"; then
+              echo "[ok] zram swap enabled on $ZDEV"
+            else
+              echo "::warning::zram swap setup failed on $ZDEV"
+            fi
+          else
+            echo "::warning::zramctl could not create a zram device, using file swap only"
+          fi
+        else
+          echo "::warning::zram module unavailable, using file swap only"
+        fi
+
+        # Swap out eagerly while RAM is tight, both during soong analysis and
+        # during the ninja phase.
+        sudo sysctl -w vm.swappiness=100 >/dev/null 2>&1 || true
+        sudo swapon --show || true
+        free -h
+        df -h /
 
     - name: Install build dependencies
       run: |
@@ -156,8 +192,37 @@ jobs:
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
         export LC_ALL=C
+        # Swap out eagerly while RAM is tight so the kernel reclaims instead of
+        # OOM-killing soong_build / clang.
+        sudo sysctl -w vm.swappiness=100 >/dev/null 2>&1 || true
         lunch "${{ inputs.MAKEFILE_NAME }}-bp2a-userdebug"
-        mka "${{ inputs.BUILD_TARGET }}"
+        set +e
+        # Log the top five RSS processes: free -h alone cannot tell whether
+        # soong_build (analysis) or clang/lld (ninja) is eating the runner.
+        (while true; do
+           echo "$(date +%T) building ${{ inputs.BUILD_TARGET }}..."
+           free -h
+           df -h / | tail -1
+           ps -eo rss,pid,comm --sort=-rss --no-headers 2>/dev/null | head -5 | awk '{printf "  %6.0fMB %s\n", $1/1024, $3}'
+           sleep 120
+         done) &
+        TIP_PID=$!
+        # The 16 GB runner cannot sustain ninja's default parallelism
+        # (nproc + 2): several concurrent link steps get the runner reclaimed.
+        # -j4 matches the 4 cores and keeps the peak within RAM + swap.
+        mka "${{ inputs.BUILD_TARGET }}" -j4
+        RET=$?
+        kill $TIP_PID 2>/dev/null || true
+        if [ $RET -ne 0 ]; then
+          echo "=== kernel OOM / shutdown messages ==="
+          sudo dmesg 2>/dev/null | tail -30 || true
+          echo "=== swap chain (file swap + zram) ==="
+          sudo swapon --show || true
+          sudo zramctl 2>/dev/null || true
+          free -h || true
+          df -h / || true
+        fi
+        exit $RET
       working-directory: workspace
 
     - name: Verify vendor_boot ramdisk table
@@ -176,7 +241,7 @@ jobs:
         tag_name: ${{ github.run_id }}
         body: |
           TWRP 3.7.1_16 for OnePlus Ace 5 Ultra (PLC110)
-          Platform: MediaTek MT6991, Android 16, GKI 6.6
+          Platform: MediaTek MT6991, Android 17, GKI 6.6
           Manifest: ${{ inputs.MANIFEST_BRANCH }}
           Target: ${{ inputs.BUILD_TARGET }}
       env:
