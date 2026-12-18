@@ -22,7 +22,7 @@
 /my_manifest    ext4    my_manifest                                                         flags=display="My_manifest";slotselect
 
 # Userdata / metadata
-/data           f2fs    /dev/block/by-name/userdata                                          flags=display="Data";wipeingui;usermrf;storage;canbeencrypted;backup=1
+/data           f2fs    /dev/block/by-name/userdata                                          flags=display="Data";wipeingui;usermrf;storage;backup=1
 /metadata       f2fs    /dev/block/by-name/metadata                                          flags=display="Metadata"
 /cache          ext4    /dev/block/by-name/oplusreserve2                                    flags=display="Cache";wipeingui
 /persist        ext4    /dev/block/by-name/persist                                          flags=display="Persist";backup=1
